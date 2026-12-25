@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex, nofollow">
+<title>Private page</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;min-height:100vh;min-height:100dvh;display:grid;place-items:center;padding:24px;background:#f4ede0;color:#35453b;font:16px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif}
+form{width:100%;max-width:340px}
+h1{font:400 34px/1.1 Georgia,"Times New Roman",serif;letter-spacing:-.02em;margin:0 0 22px}
+label{display:block;font-weight:650;font-size:14px;margin-bottom:7px}
+input{width:100%;font:inherit;color:inherit;padding:12px 13px;border:1px solid #8d8a78;border-radius:4px;background:#fffaf0}
+button{width:100%;margin-top:12px;min-height:50px;border:0;border-radius:4px;background:#35453b;color:#fff9ed;font:650 16px system-ui,-apple-system,"Segoe UI",sans-serif;cursor:pointer}
+button:disabled{opacity:.6;cursor:default}
+:focus-visible{outline:3px solid #bd794d;outline-offset:2px}
+p{min-height:3em;margin:14px 0 0;font-size:14px}
+p.bad{color:#9b3d20;font-weight:650}
+</style>
+</head>
+<body>
+<form id="f">
+<h1>This page is private</h1>
+<label for="p">Password</label>
+<input id="p" type="password" autocomplete="current-password" autocapitalize="none" autocorrect="off" spellcheck="false" autofocus required>
+<button id="b">Open</button>
+<p id="m" role="status"></p>
+</form>
+<noscript>This page needs JavaScript to open.</noscript>
+<script>
+(() => {
+  "use strict";
+  // site.enc = "LOCK1" | iterations (uint32) | salt (16) | iv (12) | AES-256-GCM(gzip(html))
+  const $ = id => document.getElementById(id);
+  const say = (t, bad) => { $("m").textContent = t; $("m").className = bad ? "bad" : ""; };
+  let busy = false, got = 0, total = 0;
+
+  async function download() {
+    const r = await fetch("site.enc");
+    if (!r.ok) throw new Error("HTTP " + r.status);
+    total = +r.headers.get("content-length") || 0;
+    const parts = [], rd = r.body.getReader();
+    for (;;) {
+      const { done, value } = await rd.read();
+      if (done) break;
+      parts.push(value); got += value.length;
+      if (busy) progress();
+    }
+    return new Uint8Array(await new Blob(parts).arrayBuffer());
+  }
+  const progress = () => say(total ? "Downloading… " + Math.min(100, Math.floor(got / total * 100)) + "%" : "Downloading…");
+  const start = () => { got = 0; const d = download(); d.catch(() => {}); return d; };
+  let file = start();
+
+  $("f").addEventListener("submit", async e => {
+    e.preventDefault();
+    if (busy) return;
+    if (!window.crypto || !crypto.subtle || !window.DecompressionStream)
+      return say("Open this page over https in an up-to-date browser.", true);
+    busy = true; $("b").disabled = true; progress();
+    let html, buf;
+    try {
+      try { buf = await file; }
+      catch { file = start(); throw "Couldn’t download the page. Check your connection and try again."; }
+      if (new TextDecoder().decode(buf.subarray(0, 5)) !== "LOCK1") throw "The encrypted file is damaged.";
+      say("Unlocking…");
+      const iterations = new DataView(buf.buffer).getUint32(5);
+      const base = await crypto.subtle.importKey("raw", new TextEncoder().encode($("p").value.trim().normalize("NFC")), "PBKDF2", false, ["deriveKey"]);
+      const key = await crypto.subtle.deriveKey({ name: "PBKDF2", hash: "SHA-256", salt: buf.subarray(9, 25), iterations }, base, { name: "AES-GCM", length: 256 }, false, ["decrypt"]);
+      let zip;
+      try { zip = await crypto.subtle.decrypt({ name: "AES-GCM", iv: buf.subarray(25, 37) }, key, buf.subarray(37)); }
+      catch { throw "That password didn’t work. Try again."; }
+      html = await new Response(new Blob([zip]).stream().pipeThrough(new DecompressionStream("gzip"))).text();
+    } catch (err) {
+      busy = false; $("b").disabled = false;
+      say(typeof err === "string" ? err : "Something went wrong opening the page. Try again.", true);
+      $("p").select();
+      return;
+    }
+    document.open(); document.write(html); document.close();
+  });
+})();
+</script>
+</body>
+</html>
